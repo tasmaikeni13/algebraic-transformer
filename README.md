@@ -43,7 +43,7 @@ The algebraic claim strictly covers the **model objective and its gradient** dur
 
 ## Component Attribution: 16-Architecture Factorial Ablation
 
-To determine which substitutions carry the advantage, I evaluate all 16 combinatorial permutations ($2^4$) of the four architectural components in a controlled study at 125M scale on 2.5B FineWeb-Edu tokens (32k LLaMA-style tokenizer, 110M active parameters, cosine schedule, seed 42, AdamW). The full registry, per-seed logs, and replication scripts are archived in the companion repository **[algebraic-supplementary](https://github.com/tasmaikeni13/algebraic-supplementary)**.
+To determine which substitutions carry the advantage—and whether adding the learned per-head background sink alone accounts for the attention gain—I evaluate all 16 combinatorial permutations ($2^4$) of the four architectural components alongside a learned-sink softmax control (`standard_sink`) at 125M scale on 2.5B FineWeb-Edu tokens (cosine schedule, seed 42, AdamW). For the factorial matrix (32k LLaMA-style tokenizer, 110M active parameters), each hybrid arm swaps a subset of the components. The full registry, learned-sink control code (`standard_sink/`), per-seed logs, and replication scripts are archived in the companion repository **[algebraic-supplementary](https://github.com/tasmaikeni13/algebraic-supplementary)**.
 
 | ID | Position | FFN | Attention | Head | Eval NLL | ΔNLL vs Standard |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -67,6 +67,22 @@ To determine which substitutions carry the advantage, I evaluate all 16 combinat
 ![Factorial hybrid ablation: 16-architecture NLL ranking](paper/figures/hybrid_ablation.png)
 
 The ablation attributes the advantage primarily to two components. Asinh attention alone (**H03**: -0.0162 NLL) accounts for 42.6% of the total gain in isolation, and the Alg-CE head alone (**H04**: -0.0123 NLL) accounts for 32.5%. Combined (**H10**: -0.0384 NLL), they exceed their linear sum (-0.0285 NLL) by a super-additive synergy of -0.0099 nats. The best hybrid (**H12**: 2.8746 NLL) pairs Cayley rotations with asinh attention and the Alg-CE head, and every configuration combining asinh attention with Alg-CE matches or beats the pure algebraic baseline. Cayley rotations and ALU-GLU are approximately neutral in isolation alongside standard softmax but combine cleanly with the other algebraic components. Asinh arms train at ~530k tok/s versus ~750k tok/s for softmax arms on the TPU v4-32 slice (Pallas kernel overhead).
+
+### Learned Background Sink Control on Standard Softmax
+
+To isolate whether the H03 attention improvement comes simply from adding a learnable sink normalizer, I train a matched **Standard + Learned Sink** control (`standard_sink`) adding the same per-head background sink parameter (`+144` parameters across 12 layers × 12 heads, zero sink value vector) to fused FlashAttention softmax under identical 125M seed-42 pretraining (2.5B tokens, cosine schedule) for both tokenizers:
+
+| Tokenizer | Architecture | Params | Eval NLL | Eval PPL | Zero-Shot Macro | Throughput |
+|:---|:---|---:|---:|---:|---:|---:|
+| 32k LLaMA | Standard (no sink) | 110,120,448 | 2.9136 | 18.42 | — | 757,512 tok/s (dense) |
+| 32k LLaMA | **Standard + Learned Sink** | 110,120,592 | **2.9157** | 18.46 | 38.71% | 1,681,675 tok/s |
+| 32k LLaMA | H03 (Asinh Attention only) | 110,122,128 | 2.8974 | 18.13 | — | 533,830 tok/s |
+| 32k LLaMA | Algebraic | 110,122,128 | **2.8757** | 17.74 | — | ~530k tok/s |
+| 50k GPT-2 | Standard (no sink, s42) | 123,552,000 | 3.2028 | 24.60 | 39.35% | ~1.57M tok/s |
+| 50k GPT-2 | **Standard + Learned Sink** | 123,552,144 | **3.2017** | 24.57 | 38.93% | 1,588,590 tok/s |
+| 50k GPT-2 | Algebraic (s42) | 123,553,680 | **3.1630** | 23.64 | 38.94% | ~1.46M tok/s |
+
+Augmenting standard softmax with a learned background sink is essentially loss-neutral (+0.0021 NLL on 32k; -0.0011 NLL on 50k) and does not reproduce the asinh attention gain or downstream recall improvements. Full recall and zero-shot outputs are archived in **[results/standard_sink/](https://github.com/tasmaikeni13/algebraic-supplementary/tree/main/results/standard_sink)** (`standard_sink/` in `algebraic-supplementary`).
 
 ---
 
@@ -184,6 +200,8 @@ Trained on 2.5B tokens of FineWeb-Edu on Cloud TPU v4-32 chips using the 50k GPT
 | **PIQA** | 61.75% ± 0.56 | **61.94% ± 0.38** | **+0.18 ± 0.81** | Algebraic |
 | **OpenBookQA** | **27.12% ± 1.71** | 27.08% ± 1.68 | -0.04 ± 2.15 | Neutral / Tie |
 
+For the paired seed-42 50k learned-sink control (`standard_sink`), held-out NLL is 3.2017 (24.57 PPL, -0.0011 vs. no-sink seed 42) and zero-shot macro average is 38.93% (vs. 39.35% without sink).
+
 ---
 
 ## 1B Results (20B Tokens, Seed 42)
@@ -280,7 +298,7 @@ For TPU training, install `requirements-tpu.txt`. The codebase is pinned to JAX 
 
 ## Acknowledgments
 
-Special thanks to Google's TPU Research Cloud (TRC) team for generously providing and extending Cloud TPU v4-32 compute access, which made training and evaluating these models possible.
+Special thanks to Google's TPU Research Cloud (TRC) team for generously providing and extending Cloud TPU v4-32 and v4-64 compute access, which made training and evaluating these models possible.
 
 ---
 
