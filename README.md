@@ -43,7 +43,7 @@ The algebraic claim strictly covers the **model objective and its gradient** dur
 
 ## Component Attribution: 16-Architecture Factorial Ablation
 
-To determine which substitutions carry the advantage—and whether adding the learned per-head background sink alone accounts for the attention gain—I evaluate all 16 combinatorial permutations ($2^4$) of the four architectural components alongside a learned-sink softmax control (`standard_sink`) at 125M scale on 2.5B FineWeb-Edu tokens (cosine schedule, seed 42, AdamW). For the factorial matrix (32k LLaMA-style tokenizer, 110M active parameters), each hybrid arm swaps a subset of the components. The full registry, learned-sink control code (`standard_sink/`), per-seed logs, and replication scripts are archived in the companion repository **[algebraic-supplementary](https://github.com/tasmaikeni13/algebraic-supplementary)**.
+To determine which substitutions carry the advantage—and to separate the effect of the algebraic link function from QK-norm and learned background sinks—I evaluate all 16 combinatorial permutations ($2^4$) of the four architectural components alongside a $2 \times 2$ softmax attention control over sinks and QK-norm (`standard_sink/`) at 125M scale on 2.5B FineWeb-Edu tokens (cosine schedule, seed 42, AdamW). For the factorial matrix (32k LLaMA-style tokenizer, 110M active parameters), each hybrid arm swaps a subset of the components. The full registry, softmax control code and logs (`standard_sink/`), per-seed logs, and replication scripts are archived in the companion repository **[algebraic-supplementary](https://github.com/tasmaikeni13/algebraic-supplementary)**.
 
 | ID | Position | FFN | Attention | Head | Eval NLL | ΔNLL vs Standard |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -68,21 +68,23 @@ To determine which substitutions carry the advantage—and whether adding the le
 
 The ablation attributes the advantage primarily to two components. Asinh attention alone (**H03**: -0.0162 NLL) accounts for 42.6% of the total gain in isolation, and the Alg-CE head alone (**H04**: -0.0123 NLL) accounts for 32.5%. Combined (**H10**: -0.0384 NLL), they exceed their linear sum (-0.0285 NLL) by a super-additive synergy of -0.0099 nats. The best hybrid (**H12**: 2.8746 NLL) pairs Cayley rotations with asinh attention and the Alg-CE head, and every configuration combining asinh attention with Alg-CE matches or beats the pure algebraic baseline. Cayley rotations and ALU-GLU are approximately neutral in isolation alongside standard softmax but combine cleanly with the other algebraic components. Asinh arms train at ~530k tok/s versus ~750k tok/s for softmax arms on the TPU v4-32 slice (Pallas kernel overhead).
 
-### Learned Background Sink Control on Standard Softmax
+### Attention Sub-Component Controls on Standard Softmax (Sink × QK-Norm)
 
-To isolate whether the H03 attention improvement comes simply from adding a learnable sink normalizer, I train a matched **Standard + Learned Sink** control (`standard_sink`) adding the same per-head background sink parameter (`+144` parameters across 12 layers × 12 heads, zero sink value vector) to fused FlashAttention softmax under identical 125M seed-42 pretraining (2.5B tokens, cosine schedule) for both tokenizers:
+Because **H03** combines the algebraic $\rho(s/8)^{16}$ attention link with learned QK-norm RMS gains (`q_gain`, `k_gain`, +1,536 params) and a learned per-head background sink logit (`sink`, +144 params), I isolate both mechanisms directly on fused FlashAttention softmax across a complete $2 \times 2$ control matrix on the 32k benchmark (125M scale, 2.5B tokens, seed 42, cosine schedule), alongside the 50k learned-sink control:
 
-| Tokenizer | Architecture | Params | Eval NLL | Eval PPL | Zero-Shot Macro | Throughput |
-|:---|:---|---:|---:|---:|---:|---:|
-| 32k LLaMA | Standard (no sink) | 110,120,448 | 2.9136 | 18.42 | — | 757,512 tok/s (dense) |
-| 32k LLaMA | **Standard + Learned Sink** | 110,120,592 | **2.9157** | 18.46 | 38.71% | 1,681,675 tok/s |
-| 32k LLaMA | H03 (Asinh Attention only) | 110,122,128 | 2.8974 | 18.13 | — | 533,830 tok/s |
-| 32k LLaMA | Algebraic | 110,122,128 | **2.8757** | 17.74 | — | ~530k tok/s |
-| 50k GPT-2 | Standard (no sink, s42) | 123,552,000 | 3.2028 | 24.60 | 39.35% | ~1.57M tok/s |
-| 50k GPT-2 | **Standard + Learned Sink** | 123,552,144 | **3.2017** | 24.57 | 38.93% | 1,588,590 tok/s |
-| 50k GPT-2 | Algebraic (s42) | 123,553,680 | **3.1630** | 23.64 | 38.94% | ~1.46M tok/s |
+| Tokenizer | Architecture | Sink | QK-Norm | Params | Eval NLL | Eval PPL | Δ vs Standard | Zero-Shot Macro | Throughput |
+|:---|:---|:---:|:---:|---:|---:|---:|---:|---:|---:|
+| 32k LLaMA | Standard (baseline) | none | False | 110,120,448 | 2.9136 | 18.42 | *baseline* | — | 757,512 tok/s (dense) |
+| 32k LLaMA | **Standard + Sink** | learned | False | 110,120,592 | 2.9157 | 18.46 | +0.0021 | 38.71% | 1,681,675 tok/s |
+| 32k LLaMA | **Standard + QK-Norm** | none | True | 110,121,984 | 2.9033 | 18.23 | -0.0103 | — | 1,519,045 tok/s |
+| 32k LLaMA | **Standard + Sink + QK-Norm** | learned | True | 110,122,128 | 2.9017 | 18.20 | -0.0119 | — | 1,530,000 tok/s |
+| 32k LLaMA | H03 (Asinh Attention only) | learned | True | 110,122,128 | **2.8974** | 18.13 | **-0.0162** | — | 533,830 tok/s |
+| 32k LLaMA | Algebraic | learned | True | 110,122,128 | **2.8757** | 17.74 | **-0.0379** | — | ~530k tok/s |
+| 50k GPT-2 | Standard (no sink, s42) | none | False | 123,552,000 | 3.2028 | 24.60 | *baseline* | 39.35% | ~1.57M tok/s |
+| 50k GPT-2 | **Standard + Sink** | learned | False | 123,552,144 | 3.2017 | 24.57 | -0.0011 | 38.93% | 1,588,590 tok/s |
+| 50k GPT-2 | Algebraic (s42) | learned | True | 123,553,680 | **3.1630** | 23.64 | **-0.0398** | 38.94% | ~1.46M tok/s |
 
-Augmenting standard softmax with a learned background sink is essentially loss-neutral (+0.0021 NLL on 32k; -0.0011 NLL on 50k) and does not reproduce the asinh attention gain or downstream recall improvements. Full recall and zero-shot outputs are archived in **[results/standard_sink/](https://github.com/tasmaikeni13/algebraic-supplementary/tree/main/results/standard_sink)** (`standard_sink/` in `algebraic-supplementary`).
+Adding the learned sink alone is loss-neutral (+0.0021 NLL on 32k; -0.0011 NLL on 50k), while QK-norm accounts for -0.0103 NLL (-0.0119 NLL with the learned sink). Even at exact parameter and mechanism parity (110,122,128 params with both QK-norm and learned sink), switching exponential softmax to the algebraic $\rho(s/8)^{16}$ link improves validation NLL by a further **-0.0043 nats** (2.8974 vs 2.9017), and the full algebraic model leads the parameter-matched QK-norm-plus-sink control by **-0.0260 nats** (2.8757 vs 2.9017). Complete JSON summaries, logs, and downstream sink evaluations are archived in **[results/standard_sink/](https://github.com/tasmaikeni13/algebraic-supplementary/tree/main/results/standard_sink)** (`standard_sink/` in `algebraic-supplementary`).
 
 ---
 
